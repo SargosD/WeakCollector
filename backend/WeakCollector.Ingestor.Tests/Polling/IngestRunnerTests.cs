@@ -15,9 +15,9 @@ public class IngestRunnerTests
         var handler = new ScriptedHandler().Respond(HttpStatusCode.OK, SampleMeters.ThreeTypes);
         await using var services = await IngestorServices.StartAsync(handler);
 
-        var published = await services.GetRequiredService<IngestRunner>().RunAsync(CancellationToken.None);
+        await services.GetRequiredService<IngestRunner>().RunAsync(CancellationToken.None);
 
-        published.ShouldBeTrue();
+        handler.Calls.ShouldBe(1);
         PublishedPolls(services).ShouldHaveSingleItem().Context.Message.Meters.Count.ShouldBe(3);
     }
 
@@ -30,10 +30,9 @@ public class IngestRunnerTests
             .Respond(HttpStatusCode.OK, SampleMeters.ThreeTypes);
         await using var services = await IngestorServices.StartAsync(handler);
 
-        var published = await services.GetRequiredService<IngestRunner>().RunAsync(CancellationToken.None);
+        await services.GetRequiredService<IngestRunner>().RunAsync(CancellationToken.None);
 
         handler.Calls.ShouldBe(3);
-        published.ShouldBeTrue();
         PublishedPolls(services).Count.ShouldBe(1);
     }
 
@@ -47,10 +46,9 @@ public class IngestRunnerTests
             .Respond(HttpStatusCode.TooManyRequests);
         await using var services = await IngestorServices.StartAsync(handler);
 
-        var published = await services.GetRequiredService<IngestRunner>().RunAsync(CancellationToken.None);
+        await services.GetRequiredService<IngestRunner>().RunAsync(CancellationToken.None);
 
         handler.Calls.ShouldBe(4);
-        published.ShouldBeFalse();
         PublishedPolls(services).ShouldBeEmpty();
     }
 
@@ -64,10 +62,9 @@ public class IngestRunnerTests
             .Respond(HttpStatusCode.InternalServerError);
         await using var services = await IngestorServices.StartAsync(handler);
 
-        var published = await services.GetRequiredService<IngestRunner>().RunAsync(CancellationToken.None);
+        await services.GetRequiredService<IngestRunner>().RunAsync(CancellationToken.None);
 
         handler.Calls.ShouldBe(4);
-        published.ShouldBeFalse();
         PublishedPolls(services).ShouldBeEmpty();
     }
 
@@ -77,9 +74,9 @@ public class IngestRunnerTests
         var handler = new ScriptedHandler().Respond(HttpStatusCode.OK, SampleMeters.WithUnknownType);
         await using var services = await IngestorServices.StartAsync(handler);
 
-        var published = await services.GetRequiredService<IngestRunner>().RunAsync(CancellationToken.None);
+        await services.GetRequiredService<IngestRunner>().RunAsync(CancellationToken.None);
 
-        published.ShouldBeTrue();
+        handler.Calls.ShouldBe(1);
         PublishedPolls(services).ShouldHaveSingleItem().Context.Message.Meters.Select(meter => meter.Type).ShouldBe(["energy", "water"]);
     }
 
@@ -93,10 +90,9 @@ public class IngestRunnerTests
         var handler = new ScriptedHandler().Respond(HttpStatusCode.OK, body);
         await using var services = await IngestorServices.StartAsync(handler);
 
-        var published = await services.GetRequiredService<IngestRunner>().RunAsync(CancellationToken.None);
+        await services.GetRequiredService<IngestRunner>().RunAsync(CancellationToken.None);
 
         handler.Calls.ShouldBe(1);
-        published.ShouldBeFalse();
         PublishedPolls(services).ShouldBeEmpty();
     }
 

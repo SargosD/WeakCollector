@@ -14,7 +14,7 @@ internal sealed class IngestRunner(
     TimeProvider timeProvider,
     ILogger<IngestRunner> logger)
 {
-    public async Task<bool> RunAsync(CancellationToken cancellationToken)
+    public async Task RunAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -23,14 +23,15 @@ internal sealed class IngestRunner(
             if (meters.Count == 0)
             {
                 logger.LogWarning("Poll returned no meters");
-                return false;
+                return;
             }
 
-            var message = CreateMetersPolledMessage(meters, polledAt);
+            var message = new MetersPolled(
+                Guid.NewGuid(),
+                polledAt,
+                [.. meters.Select(meter => new Meter(meter.Type, meter.Name, meter.Payload))]);
 
             await bus.Publish(message, cancellationToken);
-
-            return true;
         }
         catch (HttpRequestException ex)
         {
@@ -48,10 +49,5 @@ internal sealed class IngestRunner(
         {
             logger.LogWarning("Poll timed out");
         }
-
-        return false;
     }
-
-    private static MetersPolled CreateMetersPolledMessage(IReadOnlyList<MeterDto> meters, DateTimeOffset polledAt) =>
-        new(Guid.NewGuid(), polledAt, [.. meters.Select(meter => new Meter(meter.Type, meter.Name, meter.Payload))]);
 }
