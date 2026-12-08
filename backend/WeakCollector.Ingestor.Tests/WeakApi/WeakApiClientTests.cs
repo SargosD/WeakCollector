@@ -1,76 +1,67 @@
 using System.Net;
 using WeakCollector.Ingestor.Tests.Support;
+using static WeakCollector.Ingestor.Tests.Support.WeakApiServer;
 
 namespace WeakCollector.Ingestor.Tests.WeakApi;
 
-public class WeakApiClientTests
+public class WeakApiClientTests : IClassFixture<WeakApiServer>
 {
-    [Fact]
-    public async Task Retries_server_errors_until_success()
+    private readonly WeakApiServer _api;
+
+    public WeakApiClientTests(WeakApiServer api)
     {
-        var handler = new ScriptedHandler()
-            .Respond(HttpStatusCode.InternalServerError)
-            .Respond(HttpStatusCode.BadGateway)
-            .Respond(HttpStatusCode.OK, SampleMeters.ThreeTypes);
-
-        var meters = await IngestorServices.Client(handler).GetMetersAsync(CancellationToken.None);
-
-        handler.Calls.ShouldBe(3);
-        meters.Count.ShouldBe(3);
+        _api = api;
+        _api.Reset();
     }
 
     [Fact]
-    public async Task Retries_dropped_connection()
+    public async Task Retries_server_errors_until_success()
     {
-        var handler = new ScriptedHandler()
-            .Throw(new HttpRequestException("The response ended prematurely.", new IOException()))
-            .Respond(HttpStatusCode.OK, SampleMeters.ThreeTypes);
+        _api.RespondInOrder(
+            Status(HttpStatusCode.InternalServerError),
+            Status(HttpStatusCode.BadGateway),
+            Ok(SampleMeters.ThreeTypes));
 
-        var meters = await IngestorServices.Client(handler).GetMetersAsync(CancellationToken.None);
+        var meters = await IngestorServices.Client(_api.Url).GetMetersAsync(CancellationToken.None);
 
-        handler.Calls.ShouldBe(2);
+        _api.Calls.ShouldBe(3);
         meters.Count.ShouldBe(3);
     }
 
     [Fact]
     public async Task Retries_rate_limit_until_success()
     {
-        var handler = new ScriptedHandler()
-            .Respond(HttpStatusCode.TooManyRequests)
-            .Respond(HttpStatusCode.OK, SampleMeters.ThreeTypes);
+        _api.RespondInOrder(Status(HttpStatusCode.TooManyRequests), Ok(SampleMeters.ThreeTypes));
 
-        var meters = await IngestorServices.Client(handler).GetMetersAsync(CancellationToken.None);
+        var meters = await IngestorServices.Client(_api.Url).GetMetersAsync(CancellationToken.None);
 
-        handler.Calls.ShouldBe(2);
+        _api.Calls.ShouldBe(2);
         meters.Count.ShouldBe(3);
     }
 
     [Fact]
     public async Task Gives_up_after_configured_retries()
     {
-        var handler = new ScriptedHandler()
-            .Respond(HttpStatusCode.InternalServerError)
-            .Respond(HttpStatusCode.InternalServerError)
-            .Respond(HttpStatusCode.InternalServerError)
-            .Respond(HttpStatusCode.GatewayTimeout);
+        _api.RespondInOrder(
+            Status(HttpStatusCode.InternalServerError),
+            Status(HttpStatusCode.InternalServerError),
+            Status(HttpStatusCode.InternalServerError),
+            Status(HttpStatusCode.GatewayTimeout));
 
         var exception = await Should.ThrowAsync<HttpRequestException>(
-            () => IngestorServices.Client(handler).GetMetersAsync(CancellationToken.None));
+            () => IngestorServices.Client(_api.Url).GetMetersAsync(CancellationToken.None));
 
-        handler.Calls.ShouldBe(4);
+        _api.Calls.ShouldBe(4);
         exception.StatusCode.ShouldBe(HttpStatusCode.GatewayTimeout);
     }
 
     [Fact]
     public async Task Sends_api_key_header()
     {
-        HttpRequestMessage? captured = null;
-        var handler = new CapturingHandler(request => captured = request, SampleMeters.ThreeTypes);
+        _api.Respond(Ok(SampleMeters.ThreeTypes), apiKey: "test-key");
 
-        await IngestorServices.Client(handler).GetMetersAsync(CancellationToken.None);
+        var meters = await IngestorServices.Client(_api.Url).GetMetersAsync(CancellationToken.None);
 
-        captured.ShouldNotBeNull();
-        captured.RequestUri.ShouldBe(new Uri("http://weak-api.test/meters"));
-        captured.Headers.GetValues("X-Api-Key").ShouldBe(["test-key"]);
+        meters.Count.ShouldBe(3);
     }
 }

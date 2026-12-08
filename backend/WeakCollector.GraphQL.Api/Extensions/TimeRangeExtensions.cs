@@ -4,7 +4,7 @@ namespace WeakCollector.GraphQL.Api.Extensions;
 
 internal static class TimeRangeExtensions
 {
-    public static (DateTimeOffset From, TimeSpan Bucket) Window(this TimeRange range)
+    public static (DateTimeOffset From, TimeSpan Bucket) Window(this TimeRange range, DateTimeOffset now)
     {
         var (duration, bucket) = range switch
         {
@@ -15,7 +15,7 @@ internal static class TimeRangeExtensions
             _ => throw new ArgumentOutOfRangeException(nameof(range), range, null),
         };
 
-        return (FloorTo(DateTimeOffset.UtcNow - duration, bucket), bucket);
+        return (FloorTo(now - duration, bucket), bucket);
     }
 
     private static DateTimeOffset FloorTo(DateTimeOffset time, TimeSpan bucket) =>
