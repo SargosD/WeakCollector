@@ -27,6 +27,7 @@ internal static class WeakApiServiceCollectionExtensions
                 resilience.Retry.MaxRetryAttempts = options.RetryCount;
                 resilience.Retry.Delay = TimeSpan.FromMilliseconds(options.RetryDelayMilliseconds);
                 resilience.AttemptTimeout.Timeout = TimeSpan.FromSeconds(options.AttemptTimeoutSeconds);
+                resilience.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(options.TotalTimeoutSeconds);
             });
 
         return httpClientBuilder;

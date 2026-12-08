@@ -1,5 +1,8 @@
 using System.ComponentModel.DataAnnotations;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using WeakCollector.Ingestor.Configuration;
+using WeakCollector.Ingestor.Tests.Support;
 
 namespace WeakCollector.Ingestor.Tests.WeakApi;
 
@@ -38,6 +41,14 @@ public class WeakApiOptionsTests
         var options = new WeakApiOptions { BaseUrl = "http://weak-api:8080", ApiKey = "supersecret", PollIntervalSeconds = 0 };
 
         Validate(options).ShouldContain(r => r.MemberNames.Contains(nameof(WeakApiOptions.PollIntervalSeconds)));
+    }
+
+    [Fact]
+    public void Rejects_total_timeout_not_greater_than_attempt_timeout()
+    {
+        using var services = IngestorServices.Build(new ScriptedHandler(), new() { ["WeakApi:TotalTimeoutSeconds"] = "5" });
+
+        Should.Throw<OptionsValidationException>(() => services.GetRequiredService<IOptions<WeakApiOptions>>().Value);
     }
 
     private static List<ValidationResult> Validate(WeakApiOptions options)
