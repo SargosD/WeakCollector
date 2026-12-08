@@ -33,15 +33,16 @@ public class WeakApiClientTests
     }
 
     [Fact]
-    public async Task Does_not_retry_rate_limit()
+    public async Task Retries_rate_limit_until_success()
     {
-        var handler = new ScriptedHandler().Respond(HttpStatusCode.TooManyRequests);
+        var handler = new ScriptedHandler()
+            .Respond(HttpStatusCode.TooManyRequests)
+            .Respond(HttpStatusCode.OK, SampleMeters.ThreeTypes);
 
-        var exception = await Should.ThrowAsync<HttpRequestException>(
-            () => IngestorServices.Client(handler).GetMetersAsync(CancellationToken.None));
+        var meters = await IngestorServices.Client(handler).GetMetersAsync(CancellationToken.None);
 
-        handler.Calls.ShouldBe(1);
-        exception.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+        handler.Calls.ShouldBe(2);
+        meters.Count.ShouldBe(3);
     }
 
     [Fact]
