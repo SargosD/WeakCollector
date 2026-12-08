@@ -19,6 +19,7 @@ try
         .Enrich.WithProperty("Service", "graphql-api")
         .WriteTo.Console(new CompactJsonFormatter()));
 
+    builder.Services.AddSingleton(TimeProvider.System);
     builder.Services.AddScoped<MeterReadingService>();
     builder.Services.AddHealthChecks();
     builder.Services.AddWeakCollectorDatabase(builder.Configuration);

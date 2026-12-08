@@ -5,7 +5,9 @@ using WeakCollector.GraphQL.Api.Models;
 
 namespace WeakCollector.GraphQL.Api.Services;
 
-public sealed class MeterReadingService(IDbContextFactory<WeakCollectorDbContext> dbContextFactory) : IDisposable
+public sealed class MeterReadingService(
+    IDbContextFactory<WeakCollectorDbContext> dbContextFactory,
+    TimeProvider timeProvider) : IDisposable
 {
     private readonly WeakCollectorDbContext _db = dbContextFactory.CreateDbContext();
 
@@ -22,7 +24,7 @@ public sealed class MeterReadingService(IDbContextFactory<WeakCollectorDbContext
         TimeRange range,
         CancellationToken cancellationToken)
     {
-        var (from, _) = range.Window();
+        var (from, _) = range.Window(timeProvider.GetUtcNow());
 
         return await _db.Measurements
             .AsNoTracking()
@@ -42,7 +44,7 @@ public sealed class MeterReadingService(IDbContextFactory<WeakCollectorDbContext
         AggregateFunction aggregate,
         CancellationToken cancellationToken)
     {
-        var (from, bucket) = range.Window();
+        var (from, bucket) = range.Window(timeProvider.GetUtcNow());
         var bucketSeconds = bucket.TotalSeconds;
 
         var grouped = _db.Measurements
@@ -71,7 +73,7 @@ public sealed class MeterReadingService(IDbContextFactory<WeakCollectorDbContext
         AggregateFunction aggregate,
         CancellationToken cancellationToken)
     {
-        var (from, _) = range.Window();
+        var (from, _) = range.Window(timeProvider.GetUtcNow());
 
         var grouped = _db.Measurements
             .ByTypeAndName(type, name, from)

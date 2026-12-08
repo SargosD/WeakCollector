@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Time.Testing;
 using WeakCollector.Data;
 using WeakCollector.GraphQL.Api.Models;
 using WeakCollector.GraphQL.Api.Services;
@@ -8,20 +9,22 @@ namespace WeakCollector.GraphQL.Api.Tests.Services;
 
 public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassFixture<PostgresFixture>, IDisposable
 {
-    private static readonly DateTimeOffset Start = new(2026, 11, 20, 12, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset Now = new(2026, 11, 20, 12, 0, 0, TimeSpan.Zero);
 
-    private readonly MeterReadingService _service = new(postgres);
+    private readonly MeterReadingService _service = new(postgres, new FakeTimeProvider(Now));
 
     public void Dispose() => _service.Dispose();
 
     [Fact]
     public async Task GetLatest_ReturnsReadingsFromTheNewestPollOnly()
     {
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Kitchen", "energy", Start);
-        await AddReadingAsync(db, "Hall", "motion", Start.AddMinutes(2));
-        var newestEnergy = await AddReadingAsync(db, "Bedroom", "energy", Start.AddMinutes(3));
-        var newestAir = await AddReadingAsync(db, "Garage", "air_quality", Start.AddMinutes(3));
+        var newestEnergy = Reading("Bedroom", "energy", Now);
+        var newestAir = Reading("Garage", "air_quality", Now);
+        await SeedAsync(
+            Reading("Kitchen", "energy", Now.AddMinutes(-3)),
+            Reading("Hall", "motion", Now.AddMinutes(-1)),
+            newestEnergy,
+            newestAir);
 
         var readings = await _service.GetLatest().ToListAsync(TestContext.Current.CancellationToken);
 
@@ -31,8 +34,7 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
     [Fact]
     public async Task GetLatest_ReturnsTheLocationName()
     {
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Kitchen", "energy", Start);
+        await SeedAsync(Reading("Kitchen", "energy", Now));
 
         var readings = await _service.GetLatest().ToListAsync(TestContext.Current.CancellationToken);
 
@@ -42,7 +44,7 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
     [Fact]
     public async Task GetLatest_NoReadings_ReturnsNothing()
     {
-        await using var db = await CreateEmptyDbContextAsync();
+        await SeedAsync();
 
         var readings = await _service.GetLatest().ToListAsync(TestContext.Current.CancellationToken);
 
@@ -52,9 +54,9 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
     [Fact]
     public async Task GetAll_ReturnsReadingsFromEveryPoll()
     {
-        await using var db = await CreateEmptyDbContextAsync();
-        var first = await AddReadingAsync(db, "Kitchen", "energy", Start);
-        var second = await AddReadingAsync(db, "Garage", "air_quality", Start.AddMinutes(1));
+        var first = Reading("Kitchen", "energy", Now.AddMinutes(-1));
+        var second = Reading("Garage", "air_quality", Now);
+        await SeedAsync(first, second);
 
         var readings = await _service.GetAll().ToListAsync(TestContext.Current.CancellationToken);
 
@@ -64,13 +66,13 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
     [Fact]
     public async Task GetMeasurementTrendAsync_ReturnsPointsInsideTheRangeOnly()
     {
-        var minute = PreviousSlotStart(TimeSpan.FromMinutes(1));
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Kitchen", "air_quality", minute.AddMinutes(-61), Number("co2", "500"));
-        await AddReadingAsync(db, "Kitchen", "air_quality", minute.AddMinutes(-58), Number("co2", "510"));
-        await AddReadingAsync(db, "Kitchen", "air_quality", minute, Number("co2", "520"));
+        await SeedAsync(
+            Reading("Kitchen", "air_quality", Now.AddMinutes(-61), Measure("co2", "500")),
+            Reading("Kitchen", "air_quality", Now.AddMinutes(-59), Measure("co2", "510")),
+            Reading("Kitchen", "air_quality", Now.AddMinutes(-1), Measure("co2", "520")));
 
-        var points = await GetMeasurementTrendAsync("air_quality", "co2", TimeRange.LastHour);
+        var points = await _service.GetMeasurementTrendAsync(
+            "air_quality", "co2", TimeRange.LastHour, AggregateFunction.Avg, TestContext.Current.CancellationToken);
 
         points.Select(p => p.Value).ShouldBe([510, 520]);
     }
@@ -78,29 +80,29 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
     [Fact]
     public async Task GetMeasurementTrendAsync_ParsesNumbers()
     {
-        var minute = PreviousSlotStart(TimeSpan.FromMinutes(1));
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Bedroom", "energy", minute.AddMinutes(-1), Number("energy", "819.12"));
-        await AddReadingAsync(db, "Bedroom", "energy", minute, Number("energy", "1.5E+3"));
+        await SeedAsync(
+            Reading("Bedroom", "energy", Now.AddMinutes(-2), Measure("energy", "819.12")),
+            Reading("Bedroom", "energy", Now.AddMinutes(-1), Measure("energy", "1.5E+3")));
 
-        var points = await GetMeasurementTrendAsync("energy", "energy", TimeRange.LastHour);
+        var points = await _service.GetMeasurementTrendAsync(
+            "energy", "energy", TimeRange.LastHour, AggregateFunction.Avg, TestContext.Current.CancellationToken);
 
         points.ShouldBe(
         [
-            new TrendPoint("Bedroom", minute.AddMinutes(-1), 819.12),
-            new TrendPoint("Bedroom", minute, 1500),
+            new TrendPoint("Bedroom", Now.AddMinutes(-2), 819.12),
+            new TrendPoint("Bedroom", Now.AddMinutes(-1), 1500),
         ]);
     }
 
     [Fact]
     public async Task GetMeasurementTrendAsync_ReturnsBooleansAsOneAndZero()
     {
-        var minute = PreviousSlotStart(TimeSpan.FromMinutes(1));
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Hall", "motion", minute.AddMinutes(-1), Boolean("motionDetected", "true"));
-        await AddReadingAsync(db, "Hall", "motion", minute, Boolean("motionDetected", "false"));
+        await SeedAsync(
+            Reading("Hall", "motion", Now.AddMinutes(-2), Measure("motionDetected", "true", MeasurementValueType.Boolean)),
+            Reading("Hall", "motion", Now.AddMinutes(-1), Measure("motionDetected", "false", MeasurementValueType.Boolean)));
 
-        var points = await GetMeasurementTrendAsync("motion", "motionDetected", TimeRange.LastHour);
+        var points = await _service.GetMeasurementTrendAsync(
+            "motion", "motionDetected", TimeRange.LastHour, AggregateFunction.Avg, TestContext.Current.CancellationToken);
 
         points.Select(p => p.Value).ShouldBe([1, 0]);
     }
@@ -108,18 +110,18 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
     [Fact]
     public async Task GetMeasurementTrendAsync_AveragesEachBucketPerLocationAtTheBucketStart()
     {
-        var quarter = PreviousSlotStart(TimeSpan.FromMinutes(15));
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Kitchen", "air_quality", quarter.AddMinutes(1), Number("co2", "500"));
-        await AddReadingAsync(db, "Kitchen", "air_quality", quarter.AddMinutes(2), Number("co2", "520"));
-        await AddReadingAsync(db, "Garage", "air_quality", quarter.AddMinutes(2), Number("co2", "300"));
+        await SeedAsync(
+            Reading("Kitchen", "air_quality", Now.AddMinutes(-14), Measure("co2", "500")),
+            Reading("Kitchen", "air_quality", Now.AddMinutes(-13), Measure("co2", "520")),
+            Reading("Garage", "air_quality", Now.AddMinutes(-13), Measure("co2", "300")));
 
-        var points = await GetMeasurementTrendAsync("air_quality", "co2", TimeRange.LastDay);
+        var points = await _service.GetMeasurementTrendAsync(
+            "air_quality", "co2", TimeRange.LastDay, AggregateFunction.Avg, TestContext.Current.CancellationToken);
 
         points.ShouldBe(
         [
-            new TrendPoint("Garage", quarter, 300),
-            new TrendPoint("Kitchen", quarter, 510),
+            new TrendPoint("Garage", Now.AddMinutes(-15), 300),
+            new TrendPoint("Kitchen", Now.AddMinutes(-15), 510),
         ]);
     }
 
@@ -130,12 +132,12 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
         AggregateFunction aggregate,
         double expected)
     {
-        var quarter = PreviousSlotStart(TimeSpan.FromMinutes(15));
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Kitchen", "air_quality", quarter.AddMinutes(1), Number("co2", "500"));
-        await AddReadingAsync(db, "Kitchen", "air_quality", quarter.AddMinutes(2), Number("co2", "520"));
+        await SeedAsync(
+            Reading("Kitchen", "air_quality", Now.AddMinutes(-14), Measure("co2", "500")),
+            Reading("Kitchen", "air_quality", Now.AddMinutes(-13), Measure("co2", "520")));
 
-        var points = await GetMeasurementTrendAsync("air_quality", "co2", TimeRange.LastDay, aggregate);
+        var points = await _service.GetMeasurementTrendAsync(
+            "air_quality", "co2", TimeRange.LastDay, aggregate, TestContext.Current.CancellationToken);
 
         points.ShouldHaveSingleItem().Value.ShouldBe(expected);
     }
@@ -143,12 +145,12 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
     [Fact]
     public async Task GetMeasurementTrendAsync_ReturnsTheShareOfTrueForBooleanBuckets()
     {
-        var quarter = PreviousSlotStart(TimeSpan.FromMinutes(15));
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Hall", "motion", quarter.AddMinutes(1), Boolean("motionDetected", "true"));
-        await AddReadingAsync(db, "Hall", "motion", quarter.AddMinutes(2), Boolean("motionDetected", "false"));
+        await SeedAsync(
+            Reading("Hall", "motion", Now.AddMinutes(-14), Measure("motionDetected", "true", MeasurementValueType.Boolean)),
+            Reading("Hall", "motion", Now.AddMinutes(-13), Measure("motionDetected", "false", MeasurementValueType.Boolean)));
 
-        var points = await GetMeasurementTrendAsync("motion", "motionDetected", TimeRange.LastDay);
+        var points = await _service.GetMeasurementTrendAsync(
+            "motion", "motionDetected", TimeRange.LastDay, AggregateFunction.Avg, TestContext.Current.CancellationToken);
 
         points.ShouldHaveSingleItem().Value.ShouldBe(0.5);
     }
@@ -156,12 +158,12 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
     [Fact]
     public async Task GetMeasurementTrendAsync_ReturnsOnlyTheRequestedMetric()
     {
-        var minute = PreviousSlotStart(TimeSpan.FromMinutes(1));
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Garage", "air_quality", minute, Number("co2", "330"), Number("pm25", "22"));
-        await AddReadingAsync(db, "Garage", "co2_meter", minute, Number("co2", "999"));
+        await SeedAsync(
+            Reading("Garage", "air_quality", Now.AddMinutes(-1), Measure("co2", "330"), Measure("pm25", "22")),
+            Reading("Garage", "co2_meter", Now.AddMinutes(-1), Measure("co2", "999")));
 
-        var points = await GetMeasurementTrendAsync("air_quality", "co2", TimeRange.LastHour);
+        var points = await _service.GetMeasurementTrendAsync(
+            "air_quality", "co2", TimeRange.LastHour, AggregateFunction.Avg, TestContext.Current.CancellationToken);
 
         points.ShouldHaveSingleItem().Value.ShouldBe(330);
     }
@@ -169,11 +171,10 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
     [Fact]
     public async Task GetMeasurementTrendAsync_TextMeasurement_ReturnsNothing()
     {
-        var minute = PreviousSlotStart(TimeSpan.FromMinutes(1));
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Kitchen", "water_leak", minute, Text("zone", "basement"));
+        await SeedAsync(Reading("Kitchen", "water_leak", Now.AddMinutes(-1), Measure("zone", "basement", MeasurementValueType.Text)));
 
-        var points = await GetMeasurementTrendAsync("water_leak", "zone", TimeRange.LastHour);
+        var points = await _service.GetMeasurementTrendAsync(
+            "water_leak", "zone", TimeRange.LastHour, AggregateFunction.Avg, TestContext.Current.CancellationToken);
 
         points.ShouldBeEmpty();
     }
@@ -181,13 +182,13 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
     [Fact]
     public async Task GetMeasurementTrendAsync_OrdersByBucketThenLocation()
     {
-        var minute = PreviousSlotStart(TimeSpan.FromMinutes(1));
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Kitchen", "air_quality", minute, Number("co2", "590"));
-        await AddReadingAsync(db, "Garage", "air_quality", minute, Number("co2", "330"));
-        await AddReadingAsync(db, "Kitchen", "air_quality", minute.AddMinutes(-1), Number("co2", "580"));
+        await SeedAsync(
+            Reading("Kitchen", "air_quality", Now.AddMinutes(-1), Measure("co2", "590")),
+            Reading("Garage", "air_quality", Now.AddMinutes(-1), Measure("co2", "330")),
+            Reading("Kitchen", "air_quality", Now.AddMinutes(-2), Measure("co2", "580")));
 
-        var points = await GetMeasurementTrendAsync("air_quality", "co2", TimeRange.LastHour);
+        var points = await _service.GetMeasurementTrendAsync(
+            "air_quality", "co2", TimeRange.LastHour, AggregateFunction.Avg, TestContext.Current.CancellationToken);
 
         points.Select(p => (p.Location, p.Value)).ShouldBe([("Kitchen", 580), ("Garage", 330), ("Kitchen", 590)]);
     }
@@ -195,12 +196,11 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
     [Fact]
     public async Task GetMetricsAsync_ReturnsEachNumberAndBooleanMetricOnceOrderedByTypeAndName()
     {
-        var minute = PreviousSlotStart(TimeSpan.FromMinutes(1));
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Hall", "motion", minute, Boolean("motionDetected", "true"));
-        await AddReadingAsync(db, "Kitchen", "air_quality", minute, Number("pm25", "8"), Number("co2", "590"));
-        await AddReadingAsync(db, "Garage", "air_quality", minute, Number("co2", "330"));
-        await AddReadingAsync(db, "Garage", "water_leak", minute, Text("zone", "basement"));
+        await SeedAsync(
+            Reading("Hall", "motion", Now.AddMinutes(-1), Measure("motionDetected", "true", MeasurementValueType.Boolean)),
+            Reading("Kitchen", "air_quality", Now.AddMinutes(-1), Measure("pm25", "8"), Measure("co2", "590")),
+            Reading("Garage", "air_quality", Now.AddMinutes(-1), Measure("co2", "330")),
+            Reading("Garage", "water_leak", Now.AddMinutes(-1), Measure("zone", "basement", MeasurementValueType.Text)));
 
         var metrics = await _service.GetMetricsAsync(TimeRange.LastHour, TestContext.Current.CancellationToken);
 
@@ -215,10 +215,9 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
     [Fact]
     public async Task GetMetricsAsync_LeavesOutMetricsWithoutDataInTheRange()
     {
-        var minute = PreviousSlotStart(TimeSpan.FromMinutes(1));
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Bedroom", "energy", minute.AddMinutes(-61), Number("energy", "4.21"));
-        await AddReadingAsync(db, "Kitchen", "air_quality", minute, Number("co2", "590"));
+        await SeedAsync(
+            Reading("Bedroom", "energy", Now.AddMinutes(-61), Measure("energy", "4.21")),
+            Reading("Kitchen", "air_quality", Now.AddMinutes(-1), Measure("co2", "590")));
 
         var metrics = await _service.GetMetricsAsync(TimeRange.LastHour, TestContext.Current.CancellationToken);
 
@@ -233,13 +232,13 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
         AggregateFunction aggregate,
         double expectedKitchen)
     {
-        var minute = PreviousSlotStart(TimeSpan.FromMinutes(1));
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Kitchen", "air_quality", minute.AddMinutes(-1), Number("co2", "500"));
-        await AddReadingAsync(db, "Kitchen", "air_quality", minute, Number("co2", "520"));
-        await AddReadingAsync(db, "Garage", "air_quality", minute, Number("co2", "300"));
+        await SeedAsync(
+            Reading("Kitchen", "air_quality", Now.AddMinutes(-2), Measure("co2", "500")),
+            Reading("Kitchen", "air_quality", Now.AddMinutes(-1), Measure("co2", "520")),
+            Reading("Garage", "air_quality", Now.AddMinutes(-1), Measure("co2", "300")));
 
-        var aggregation = await GetAggregationAsync("air_quality", "co2", TimeRange.LastHour, aggregate);
+        var aggregation = await _service.GetAggregationAsync(
+            "air_quality", "co2", TimeRange.LastHour, aggregate, TestContext.Current.CancellationToken);
 
         aggregation.ShouldBe([new Aggregation("Garage", 300), new Aggregation("Kitchen", expectedKitchen)]);
     }
@@ -247,12 +246,12 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
     [Fact]
     public async Task GetAggregationAsync_LeavesOutReadingsOutsideTheRange()
     {
-        var minute = PreviousSlotStart(TimeSpan.FromMinutes(1));
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Kitchen", "air_quality", minute.AddMinutes(-61), Number("co2", "900"));
-        await AddReadingAsync(db, "Kitchen", "air_quality", minute, Number("co2", "500"));
+        await SeedAsync(
+            Reading("Kitchen", "air_quality", Now.AddMinutes(-61), Measure("co2", "900")),
+            Reading("Kitchen", "air_quality", Now.AddMinutes(-1), Measure("co2", "500")));
 
-        var aggregation = await GetAggregationAsync("air_quality", "co2", TimeRange.LastHour, AggregateFunction.Max);
+        var aggregation = await _service.GetAggregationAsync(
+            "air_quality", "co2", TimeRange.LastHour, AggregateFunction.Max, TestContext.Current.CancellationToken);
 
         aggregation.ShouldHaveSingleItem().Value.ShouldBe(500);
     }
@@ -260,41 +259,30 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
     [Fact]
     public async Task GetAggregationAsync_ReturnsTheShareOfTrueForBooleans()
     {
-        var minute = PreviousSlotStart(TimeSpan.FromMinutes(1));
-        await using var db = await CreateEmptyDbContextAsync();
-        await AddReadingAsync(db, "Hall", "motion", minute.AddMinutes(-3), Boolean("motionDetected", "true"));
-        await AddReadingAsync(db, "Hall", "motion", minute.AddMinutes(-2), Boolean("motionDetected", "false"));
-        await AddReadingAsync(db, "Hall", "motion", minute.AddMinutes(-1), Boolean("motionDetected", "true"));
-        await AddReadingAsync(db, "Hall", "motion", minute, Boolean("motionDetected", "true"));
+        await SeedAsync(
+            Reading("Hall", "motion", Now.AddMinutes(-4), Measure("motionDetected", "true", MeasurementValueType.Boolean)),
+            Reading("Hall", "motion", Now.AddMinutes(-3), Measure("motionDetected", "false", MeasurementValueType.Boolean)),
+            Reading("Hall", "motion", Now.AddMinutes(-2), Measure("motionDetected", "true", MeasurementValueType.Boolean)),
+            Reading("Hall", "motion", Now.AddMinutes(-1), Measure("motionDetected", "true", MeasurementValueType.Boolean)));
 
-        var aggregation = await GetAggregationAsync("motion", "motionDetected", TimeRange.LastHour, AggregateFunction.Avg);
+        var aggregation = await _service.GetAggregationAsync(
+            "motion", "motionDetected", TimeRange.LastHour, AggregateFunction.Avg, TestContext.Current.CancellationToken);
 
         aggregation.ShouldHaveSingleItem().Value.ShouldBe(0.75);
     }
 
-    private static DateTimeOffset PreviousSlotStart(TimeSpan slot)
-    {
-        var now = DateTimeOffset.UtcNow;
-        return new DateTimeOffset(now.UtcTicks - (now.UtcTicks % slot.Ticks), TimeSpan.Zero) - slot;
-    }
+    private static Measurement Measure(
+        string name,
+        string value,
+        MeasurementValueType type = MeasurementValueType.Number) =>
+        new() { Name = name, Value = value, ValueType = type };
 
-    private static Measurement Number(string name, string value) =>
-        new() { Name = name, Value = value, ValueType = MeasurementValueType.Number };
-
-    private static Measurement Boolean(string name, string value) =>
-        new() { Name = name, Value = value, ValueType = MeasurementValueType.Boolean };
-
-    private static Measurement Text(string name, string value) =>
-        new() { Name = name, Value = value, ValueType = MeasurementValueType.Text };
-
-    private static async Task<MeterReading> AddReadingAsync(
-        WeakCollectorDbContext db,
+    private static MeterReading Reading(
         string location,
         string type,
         DateTimeOffset polledAt,
-        params Measurement[] measurements)
-    {
-        var reading = new MeterReading
+        params Measurement[] measurements) =>
+        new()
         {
             PollId = Guid.NewGuid(),
             PolledAt = polledAt,
@@ -302,29 +290,12 @@ public sealed class MeterReadingServiceTests(PostgresFixture postgres) : IClassF
             Location = location,
             Measurements = [.. measurements],
         };
-        db.MeterReadings.Add(reading);
-        await db.SaveChangesAsync();
-        return reading;
-    }
 
-    private Task<IReadOnlyList<TrendPoint>> GetMeasurementTrendAsync(
-        string type,
-        string name,
-        TimeRange range,
-        AggregateFunction aggregate = AggregateFunction.Avg) =>
-        _service.GetMeasurementTrendAsync(type, name, range, aggregate, TestContext.Current.CancellationToken);
-
-    private Task<IReadOnlyList<Aggregation>> GetAggregationAsync(
-        string type,
-        string name,
-        TimeRange range,
-        AggregateFunction aggregate) =>
-        _service.GetAggregationAsync(type, name, range, aggregate, TestContext.Current.CancellationToken);
-
-    private async Task<WeakCollectorDbContext> CreateEmptyDbContextAsync()
+    private async Task SeedAsync(params MeterReading[] readings)
     {
-        var db = postgres.CreateDbContext();
+        await using var db = postgres.CreateDbContext();
         await db.MeterReadings.ExecuteDeleteAsync(TestContext.Current.CancellationToken);
-        return db;
+        db.MeterReadings.AddRange(readings);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
     }
 }

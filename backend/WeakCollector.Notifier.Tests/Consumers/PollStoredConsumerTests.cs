@@ -2,10 +2,10 @@ using MassTransit;
 using MassTransit.Testing;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 using WeakCollector.Messaging.Messages;
 using WeakCollector.Notifier.Consumers;
 using WeakCollector.Notifier.Hubs;
-using WeakCollector.Notifier.Tests.Support;
 
 namespace WeakCollector.Notifier.Tests.Consumers;
 
@@ -14,7 +14,7 @@ public class PollStoredConsumerTests
     [Fact]
     public async Task Consume_sends_the_stored_poll_to_all_clients()
     {
-        var hub = new RecordingHubContext();
+        var hub = Substitute.For<IHubContext<PollsHub, IPollsClient>>();
         await using var services = new ServiceCollection()
             .AddLogging()
             .AddSingleton<IHubContext<PollsHub, IPollsClient>>(hub)
@@ -32,7 +32,8 @@ public class PollStoredConsumerTests
 
         (await harness.GetConsumerHarness<PollStoredConsumer>().Consumed.Any<PollStored>(TestContext.Current.CancellationToken))
             .ShouldBeTrue();
-        var sent = hub.SentToAll.ShouldHaveSingleItem();
+        var sent = hub.Clients.All.ReceivedCalls().ShouldHaveSingleItem()
+            .GetArguments()[0].ShouldBeOfType<PollStored>();
         sent.PollId.ShouldBe(poll.PollId);
         sent.PolledAt.ShouldBe(poll.PolledAt);
         var reading = sent.Readings.ShouldHaveSingleItem();
