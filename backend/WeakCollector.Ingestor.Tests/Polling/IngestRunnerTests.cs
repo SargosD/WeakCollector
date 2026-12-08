@@ -38,14 +38,18 @@ public class IngestRunnerTests
     }
 
     [Fact]
-    public async Task Publishes_nothing_on_rate_limit()
+    public async Task Publishes_nothing_when_rate_limit_persists()
     {
-        var handler = new ScriptedHandler().Respond(HttpStatusCode.TooManyRequests);
+        var handler = new ScriptedHandler()
+            .Respond(HttpStatusCode.TooManyRequests)
+            .Respond(HttpStatusCode.TooManyRequests)
+            .Respond(HttpStatusCode.TooManyRequests)
+            .Respond(HttpStatusCode.TooManyRequests);
         await using var services = await IngestorServices.StartAsync(handler);
 
         var published = await services.GetRequiredService<IngestRunner>().RunAsync(CancellationToken.None);
 
-        handler.Calls.ShouldBe(1);
+        handler.Calls.ShouldBe(4);
         published.ShouldBeFalse();
         PublishedPolls(services).ShouldBeEmpty();
     }

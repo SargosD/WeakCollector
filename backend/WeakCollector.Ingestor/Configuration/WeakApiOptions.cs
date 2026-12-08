@@ -16,7 +16,7 @@ public sealed class WeakApiOptions
     [Range(1, int.MaxValue)]
     public int PollIntervalSeconds { get; set; } = 60;
 
-    [Range(1, int.MaxValue)]
+    [Range(1, 15)]
     public int AttemptTimeoutSeconds { get; set; } = 5;
 
     [Range(0, 10)]
